@@ -1,0 +1,7 @@
+LangChain is a framework for building applications
+with language models.
+
+LangGraph provides graph-based orchestration
+for stateful AI agents.
+
+LangSmith provides tracing and observability.
