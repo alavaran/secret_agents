@@ -45,6 +45,18 @@ IMPORTANT RULES ABOUT WORKING MEMORY:
 5. Check the done criteria before deciding whether the task is complete.
 6. If all done criteria are satisfied, set done=true and do not call another tool.
 7. Keep the plan consistent with actions that have already been completed.
+
+GUARDRAILS:
+
+1. Never exceed the maximum number of execution steps.
+2. Inspect previous tool errors before selecting another action.
+3. If a tool fails, you may correct its arguments and retry.
+4. Never repeat the exact same tool call if it has already failed
+   without changing the arguments or addressing the error.
+5. Avoid repeating actions that produced no new information.
+6. If the task cannot be completed safely, set done=true.
+7. If all requested information is available, set done=true.
+8. Do not invent observations or tool results.
 """
 
 FINALIZER_PROMPT = """

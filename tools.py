@@ -64,38 +64,34 @@ def _calculate(node):
 def calculator(expression: str) -> str:
     """Calculate a mathematical expression."""
 
-    try:
-        tree = ast.parse(expression, mode="eval")
-        result = _calculate(tree.body)
-        return str(result)
-    except Exception as error:
-        return f"Calculation error: {error}"
+    tree = ast.parse(expression, mode="eval")
+    result = _calculate(tree.body)
+
+    return str(result)
 
 
 # ---------- READ LOCAL FILE ----------
 
 DATA_DIR = Path(__file__).parent / "data"
 
-
 @tool(args_schema=ReadFileInput)
 def read_local_file(filename: str) -> str:
     """Read a text file from the project's data directory."""
 
-    try:
-        base_dir = DATA_DIR.resolve()
-        file_path = (base_dir / filename).resolve()
+    base_dir = DATA_DIR.resolve()
+    file_path = (base_dir / filename).resolve()
 
-        if not file_path.is_relative_to(base_dir):
-            return "Error: access outside data directory is forbidden"
+    if not file_path.is_relative_to(base_dir):
+        raise PermissionError(
+            "Access outside data directory is forbidden"
+        )
 
-        if not file_path.is_file():
-            return f"Error: file not found: {filename}"
+    if not file_path.is_file():
+        raise FileNotFoundError(
+            f"File not found: {filename}"
+        )
 
-        return file_path.read_text(encoding="utf-8")
-
-    except Exception as error:
-        return f"File reading error: {error}"
-
+    return file_path.read_text(encoding="utf-8")
 
 # ---------- TEXT SEARCH ----------
 
@@ -104,7 +100,7 @@ def text_search(query: str, text: str) -> str:
     """Find occurrences of a query inside a text."""
 
     if not query.strip():
-        return "Error: search query cannot be empty"
+        raise ValueError("Search query cannot be empty")
 
     positions = []
     start = 0

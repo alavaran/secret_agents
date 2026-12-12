@@ -1,7 +1,16 @@
+
 LangChain is a framework for building applications
 with language models.
 
 LangGraph provides graph-based orchestration
 for stateful AI agents.
 
-LangSmith provides tracing and observability.
+LangSmith provides tracing and observability
+for debugging and monitoring LLM applications.
+
+A modern AI agent can combine an LLM, tools,
+working memory, and graph-based execution.
+
+The planner decides what action should be taken.
+The actor executes tools and collects observations.
+The state updater stores results for future steps.

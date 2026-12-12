@@ -80,3 +80,13 @@ class AgentState(TypedDict):
 
     # Итог
     final_answer: str
+
+        # Guardrails и stopping logic
+    finish_reason: str
+    tool_success: bool
+    tool_errors: list[str]
+
+    # История действий для обнаружения циклов
+    action_history: list[dict]
+    repeated_action_count: int
+    max_repeated_actions: int

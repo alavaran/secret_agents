@@ -1,36 +1,14 @@
-from langchain_openai import ChatOpenAI
-
-from schemas import AgentState
-from settings import API_KEY, BASE_URL, MODEL_NAME
-from prompts import PLANNER_PROMPT
-from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_core.messages import ToolMessage
-
-from langgraph.prebuilt import ToolNode
-
-from prompts import PLANNER_PROMPT, FINALIZER_PROMPT
-from tools import tools
-
 
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import SystemMessage, HumanMessage
-from langgraph.prebuilt import ToolNode
-
-from schemas import AgentState
-from settings import API_KEY, BASE_URL, MODEL_NAME
-from tools import tools
-from prompts import PLANNER_PROMPT, FINALIZER_PROMPT
-
-from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_core.output_parsers import PydanticOutputParser
 
-from schemas import PlannerDecision
+from schemas import AgentState, PlannerDecision
+from settings import API_KEY, BASE_URL, MODEL_NAME
 from prompts import PLANNER_PROMPT, FINALIZER_PROMPT
 from tools import tools_by_name
 
-planner_parser = PydanticOutputParser(
-    pydantic_object=PlannerDecision
-)
+
+# ---------- LLM ----------
 
 llm = ChatOpenAI(
     api_key=API_KEY,
@@ -39,81 +17,16 @@ llm = ChatOpenAI(
     temperature=0,
 )
 
-def finalize_node(state: AgentState) -> dict:
-    """Prepare the result of the current workflow."""
-
-    final_answer = (
-        f"Goal: {state['goal']}\n\n"
-        f"Proposed action: {state['next_action']}"
-    )
-
-    return {
-        "final_answer": final_answer,
-    }
-
-
-llm_with_tools = llm.bind_tools(tools)
-
-tool_node = ToolNode(
-    tools,
-    handle_tool_errors=True,
+planner_parser = PydanticOutputParser(
+    pydantic_object=PlannerDecision
 )
 
-def observation_node(state: AgentState) -> dict:
-    """Extract tool results from the conversation."""
 
-    observations = []
+# ---------- INPUT NODE ----------
 
-    for message in state["messages"]:
-        if message.type == "tool":
-            observation = (
-                f"Tool: {message.name}\n"
-                f"Result: {message.content}"
-            )
+def input_node(state: AgentState) -> dict:
+    """Initialize the agent state."""
 
-            observations.append(observation)
-
-            print(f"\n[OBSERVATION]\n{observation}")
-
-    return {
-        "observations": observations,
-    }
-
-
-def finalize_node(state: AgentState) -> dict:
-    """Generate the final answer using tool observations."""
-
-    observations = "\n\n".join(
-        state["observations"]
-    )
-
-    response = llm.invoke(
-        FINALIZER_PROMPT.format(
-            goal=state["goal"],
-            observations=observations or "No tools were used.",
-        )
-    )
-
-    return {
-        "final_answer": response.content,
-    }
-
-
-def route_after_planning(state: AgentState) -> str:
-    """Determine whether a tool should be executed."""
-
-    last_message = state["messages"][-1]
-
-    if last_message.tool_calls:
-        return "tools"
-
-    return "finalize"
-
-tool_node = ToolNode(tools, handle_tool_errors=True)
-
-
-
-def input_node(state):
     goal = state["goal"].strip()
 
     if not goal:
@@ -122,29 +35,32 @@ def input_node(state):
     return {
         "goal": goal,
         "messages": [],
-
         "plan": [],
         "current_step": 0,
-
         "observations": [],
         "tool_results": [],
         "notes": [],
         "done_criteria": [],
-
         "next_action": {},
         "last_observation": "",
-
         "steps_taken": 0,
         "max_steps": 5,
-
         "final_answer": "",
+        "finish_reason": "",
+        "tool_success": True,
+        "tool_errors": [],
+        "action_history": [],
+        "repeated_action_count": 0,
+        "max_repeated_actions": 2,
     }
 
 
+# ---------- PLANNER NODE ----------
 
-def planning_node(state):
+def planning_node(state: AgentState) -> dict:
+    """Analyze the goal and choose the next action."""
+
     print("\n[PLANNER] Thinking...")
-
 
     context = f"""
 User goal:
@@ -168,10 +84,12 @@ Observations:
 Done criteria:
 {state['done_criteria']}
 
+Tool errors:
+{state['tool_errors']}
+
 Steps taken:
 {state['steps_taken']} / {state['max_steps']}
 """
-
 
     prompt = f"""
 {PLANNER_PROMPT}
@@ -181,18 +99,13 @@ Steps taken:
 {context}
 """
 
-    # Получаем решение от LLM
     response = llm.invoke(prompt)
-
-    # Преобразуем ответ в Pydantic-модель
     decision = planner_parser.parse(response.content)
 
-    # Выводим план
     print("\n[PLAN]")
     for index, step in enumerate(decision.plan, start=1):
         print(f"{index}. {step}")
 
-    # Выводим следующее действие
     print("\n[NEXT ACTION]")
     print("Description:", decision.next_action)
     print("Tool:", decision.tool_name)
@@ -202,7 +115,6 @@ Steps taken:
     if decision.done:
         print("[PLANNER] Task completed")
 
-    # Сохраняем решение в состоянии графа
     return {
         "plan": decision.plan,
         "next_action": decision.model_dump(),
@@ -210,98 +122,121 @@ Steps taken:
     }
 
 
-def finalize_node(state):
-    observations = "\n".join(state["observations"])
+# ---------- ACTOR NODE ----------
 
-    prompt = FINALIZER_PROMPT.format(
-        goal=state["goal"],
-        plan=state["plan"],
-        observations=observations,
-    )
+def actor_node(state: AgentState) -> dict:
+    """Execute the tool selected by the planner."""
 
-    response = llm.invoke(prompt)
-
-    return {
-        "final_answer": response.content,
-    }
-
-
-def route_after_planning(state):
-    last_message = state["messages"][-1]
-
-    if last_message.tool_calls:
-        if state["steps_taken"] >= state["max_steps"]:
-            return "finalize"
-
-        return "actor"
-
-    return "finalize"
-
-
-
-def actor_node(state):
     action = state["next_action"]
 
-    tool_name = action["tool_name"]
-    tool_args = action["tool_args"]
+    tool_name = action.get("tool_name")
+    tool_args = action.get("tool_args", {})
 
     print("\n[ACTOR]")
-    print(f"Tool: {tool_name}")
-    print(f"Arguments: {tool_args}")
+    print("Tool:", tool_name)
+    print("Arguments:", tool_args)
 
     try:
+        if tool_name not in tools_by_name:
+            raise ValueError(f"Unknown tool: {tool_name}")
+
+        if not isinstance(tool_args, dict):
+            raise ValueError("Tool arguments must be a dictionary")
+
         tool = tools_by_name[tool_name]
         result = tool.invoke(tool_args)
 
         observation = str(result)
 
+        print("\n[OBSERVATION]")
+        print(observation)
+
+        return {
+            "last_observation": observation,
+            "tool_success": True,
+        }
+
     except Exception as error:
-        observation = f"Tool execution failed: {error}"
+        error_message = (
+            f"Tool execution failed: "
+            f"{type(error).__name__}: {error}"
+        )
 
-    print("\n[OBSERVATION]")
-    print(observation)
+        print("\n[TOOL ERROR]")
+        print(error_message)
 
-    return {
-        "last_observation": observation,
-    }
+        return {
+            "last_observation": error_message,
+            "tool_success": False,
+            "tool_errors": (
+                state.get("tool_errors", []) + [error_message]
+            ),
+        }
 
 
-def state_updater_node(state):
+# ---------- STATE UPDATER NODE ----------
+
+def state_updater_node(state: AgentState) -> dict:
+    """Save observations and update working memory."""
+
     observation = state["last_observation"]
     action = state["next_action"]
 
-    # 1. Сохраняем observation
+    tool_name = action.get("tool_name", "unknown")
+    tool_args = action.get("tool_args", {})
+    success = state.get("tool_success", False)
+
+    next_step = state["steps_taken"] + 1
+
+    # Save observation
     observations = list(state["observations"])
     observations.append(observation)
 
-    # 2. Сохраняем результат выполнения инструмента
+    # Save tool result
     tool_results = list(state["tool_results"])
-
     tool_results.append({
-        "step": state["steps_taken"] + 1,
-        "tool_name": action["tool_name"],
-        "tool_args": action["tool_args"],
+        "step": next_step,
+        "tool_name": tool_name,
+        "tool_args": tool_args,
         "result": observation,
-        "success": not observation.startswith(
-            "Tool execution failed:"
-        ),
+        "success": success,
     })
 
-    # 3. Обновляем краткую рабочую память
+    # Track action history
+    action_history = list(state.get("action_history", []))
+
+    current_action = {
+        "tool_name": tool_name,
+        "tool_args": tool_args,
+        "success": success,
+    }
+
+    repeated_count = 0
+
+    if action_history:
+        previous_action = action_history[-1]
+
+        if (
+            previous_action["tool_name"] == tool_name
+            and previous_action["tool_args"] == tool_args
+        ):
+            repeated_count = (
+                state.get("repeated_action_count", 0) + 1
+            )
+
+    action_history.append(current_action)
+    action_history = action_history[-10:]
+
+    # Update working memory
     notes = list(state["notes"])
-
-    note = (
-        f"Step {state['steps_taken'] + 1}: "
-        f"{action['tool_name']} completed. "
-        f"Result: {observation[:300]}"
+    notes.append(
+        f"Step {next_step}: {tool_name}. "
+        f"Success: {success}. "
+        f"Result: {observation[:200]}"
     )
-
-    notes.append(note)
-
-    # Ограничиваем память последними 5 заметками
     notes = notes[-5:]
 
-    # 4. Критерии завершения задачи
+    # Initialize done criteria
     done_criteria = list(state["done_criteria"])
 
     if not done_criteria:
@@ -311,38 +246,62 @@ def state_updater_node(state):
             "Final answer is supported by observations",
         ]
 
+    # Determine stopping reason
+    finish_reason = ""
+
+    if repeated_count >= state["max_repeated_actions"]:
+        finish_reason = "repeated_action_limit"
+
+    elif next_step >= state["max_steps"]:
+        finish_reason = "max_steps_reached"
+
     print("\n[STATE UPDATER]")
-    print(f"Completed step: {state['steps_taken'] + 1}")
-    print(f"Tool results: {len(tool_results)}")
-    print(f"Notes: {len(notes)}")
+    print("Completed step:", next_step)
+    print("Tool success:", success)
+    print("Repeated actions:", repeated_count)
+    print("Finish reason:", finish_reason or "not finished")
 
     return {
         "observations": observations,
         "tool_results": tool_results,
         "notes": notes,
         "done_criteria": done_criteria,
-        "steps_taken": state["steps_taken"] + 1,
+        "action_history": action_history,
+        "repeated_action_count": repeated_count,
+        "steps_taken": next_step,
         "current_step": state["current_step"] + 1,
+        "finish_reason": finish_reason,
     }
 
 
-def print_working_memory(state):
-    print("\n========== WORKING MEMORY ==========")
+# ---------- FINALIZE NODE ----------
 
-    print("\n[NOTES]")
-    for note in state["notes"]:
-        print("-", note)
+def finalize_node(state: AgentState) -> dict:
+    """Generate the final answer and record the finish reason."""
 
-    print("\n[TOOL RESULTS]")
-    for result in state["tool_results"]:
-        print(
-            f"Step {result['step']}: "
-            f"{result['tool_name']} "
-            f"(success={result['success']})"
+    finish_reason = state.get("finish_reason")
+
+    if not finish_reason:
+        finish_reason = (
+            "planner_completed"
+            if state["next_action"].get("done")
+            else "execution_finished"
         )
 
-    print("\n[DONE CRITERIA]")
-    for criterion in state["done_criteria"]:
-        print("-", criterion)
+    observations = "\n\n".join(state["observations"])
 
-    print("====================================")
+    prompt = FINALIZER_PROMPT.format(
+        goal=state["goal"],
+        plan=state["plan"],
+        observations=observations or "No tools were used.",
+    )
+
+    response = llm.invoke(prompt)
+
+    print("\n[EXECUTION FINISHED]")
+    print("Reason:", finish_reason)
+
+    return {
+        "final_answer": response.content,
+        "finish_reason": finish_reason,
+    }

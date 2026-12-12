@@ -20,12 +20,23 @@ def route_after_planning(state):
     print("Done:", action.get("done"))
     print("Steps:", state["steps_taken"])
 
-    if action.get("done", False):
-        print("[ROUTER] Going to finalize")
+    if state.get("finish_reason"):
+        print("[ROUTER] Stopping:", state["finish_reason"])
+        return "finalize"
+
+    if action.get("done"):
+        print("[ROUTER] Planner decided to finish")
         return "finalize"
 
     if state["steps_taken"] >= state["max_steps"]:
         print("[ROUTER] Maximum steps reached")
+        return "finalize"
+
+    if (
+        state.get("repeated_action_count", 0)
+        >= state["max_repeated_actions"]
+    ):
+        print("[ROUTER] Repeated action limit reached")
         return "finalize"
 
     print("[ROUTER] Going to actor")
